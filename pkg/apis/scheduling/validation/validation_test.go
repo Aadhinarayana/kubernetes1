@@ -25,6 +25,7 @@ import (
 	"k8s.io/kubernetes/pkg/apis/core"
 	"k8s.io/kubernetes/pkg/apis/scheduling"
 	schedulingapiv1 "k8s.io/kubernetes/pkg/apis/scheduling/v1"
+	"k8s.io/utils/ptr"
 )
 
 func TestValidatePriorityClass(t *testing.T) {
@@ -355,6 +356,38 @@ func TestValidateWorkloadUpdate(t *testing.T) {
 				w.Spec.ControllerRef = nil
 			}),
 		},
+		"add resource claim": {
+			old: mkWorkload(),
+			update: mkWorkload(func(w *scheduling.Workload) {
+				w.Spec.PodGroupTemplates[0].ResourceClaims = append(w.Spec.PodGroupTemplates[0].ResourceClaims, scheduling.PodGroupResourceClaim{
+					Name:              "my-claim",
+					ResourceClaimName: ptr.To("my-claim-name"),
+				})
+			}),
+		},
+		"remove resource claim": {
+			old: mkWorkload(func(w *scheduling.Workload) {
+				w.Spec.PodGroupTemplates[0].ResourceClaims = append(w.Spec.PodGroupTemplates[0].ResourceClaims, scheduling.PodGroupResourceClaim{
+					Name:              "my-claim",
+					ResourceClaimName: ptr.To("my-claim-name"),
+				})
+			}),
+			update: mkWorkload(),
+		},
+		"change resource claim": {
+			old: mkWorkload(func(w *scheduling.Workload) {
+				w.Spec.PodGroupTemplates[0].ResourceClaims = append(w.Spec.PodGroupTemplates[0].ResourceClaims, scheduling.PodGroupResourceClaim{
+					Name:              "my-claim",
+					ResourceClaimName: ptr.To("my-claim-name"),
+				})
+			}),
+			update: mkWorkload(func(w *scheduling.Workload) {
+				w.Spec.PodGroupTemplates[0].ResourceClaims = append(w.Spec.PodGroupTemplates[0].ResourceClaims, scheduling.PodGroupResourceClaim{
+					Name:              "my-claim",
+					ResourceClaimName: ptr.To("my-otherclaim-name"),
+				})
+			}),
+		},
 	}
 	for name, tc := range failureCases {
 		tc.old.ResourceVersion = "0"
@@ -562,6 +595,15 @@ func TestValidatePodGroupUpdate(t *testing.T) {
 			old: mkPodGroup(),
 			update: mkPodGroup(func(pg *scheduling.PodGroup) {
 				pg.Spec.SchedulingPolicy.Basic = &scheduling.BasicSchedulingPolicy{}
+			}),
+		},
+		"change resource claims": {
+			old: mkPodGroup(),
+			update: mkPodGroup(func(pg *scheduling.PodGroup) {
+				pg.Spec.ResourceClaims = append(pg.Spec.ResourceClaims, scheduling.PodGroupResourceClaim{
+					Name:              "new-claim",
+					ResourceClaimName: ptr.To("resource-claim"),
+				})
 			}),
 		},
 	}
