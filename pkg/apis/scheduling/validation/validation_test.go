@@ -639,6 +639,24 @@ func TestValidatePodGroupStatusUpdate(t *testing.T) {
 				})
 			}),
 		},
+		"ok resource claim status": {
+			old: mkPodGroup(func(pg *scheduling.PodGroup) {
+				pg.Spec.ResourceClaims = []scheduling.PodGroupResourceClaim{
+					{Name: "my-claim", ResourceClaimName: ptr.To("a-claim")},
+					{Name: "my-other-claim", ResourceClaimName: ptr.To("a-claim")},
+				}
+			}),
+			update: mkPodGroup(func(pg *scheduling.PodGroup) {
+				pg.Spec.ResourceClaims = []scheduling.PodGroupResourceClaim{
+					{Name: "my-claim", ResourceClaimName: ptr.To("a-claim")},
+					{Name: "my-other-claim", ResourceClaimName: ptr.To("a-claim")},
+				}
+				pg.Status.ResourceClaimStatuses = []scheduling.PodGroupResourceClaimStatus{
+					{Name: "my-claim", ResourceClaimName: ptr.To("foo-my-claim-12345")},
+					{Name: "my-other-claim", ResourceClaimName: nil},
+				}
+			}),
+		},
 	}
 	for name, tc := range successCases {
 		tc.old.ResourceVersion = "0"
@@ -750,6 +768,14 @@ func TestValidatePodGroupStatusUpdate(t *testing.T) {
 					},
 				}
 				pg.Status.Conditions = append(pg.Status.Conditions, conditions...)
+			}),
+		},
+		"non-existent resource claim in status": {
+			old: mkPodGroup(),
+			update: mkPodGroup(func(pg *scheduling.PodGroup) {
+				pg.Status.ResourceClaimStatuses = []scheduling.PodGroupResourceClaimStatus{
+					{Name: "no-such-claim", ResourceClaimName: ptr.To("my-claim")},
+				}
 			}),
 		},
 	}

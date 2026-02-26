@@ -358,6 +358,12 @@ func TestDropPodGroupTemplateResourceClaims(t *testing.T) {
 				ResourceClaimName: ptr.To("resource-claim"),
 			},
 		}
+		w.Status.ResourceClaimStatuses = []scheduling.PodGroupResourceClaimStatus{
+			{
+				Name:              "my-claim",
+				ResourceClaimName: ptr.To("generated-claim"),
+			},
+		}
 		return w
 	}()
 
