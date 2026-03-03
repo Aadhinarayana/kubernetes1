@@ -22,6 +22,7 @@ https://github.com/openshift/origin/blob/bb340c5dd5ff72718be86fb194dedc0faed7f4c
 */
 
 import (
+	"path"
 	"reflect"
 	"sort"
 	"testing"
@@ -30,11 +31,13 @@ import (
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/apitesting"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	apirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/storage"
 	etcd3testing "k8s.io/apiserver/pkg/storage/etcd3/testing"
 	"k8s.io/apiserver/pkg/storage/storagebackend/factory"
@@ -76,6 +79,26 @@ func newFakeLeases(t *testing.T, baseKey string, s storage.Interface) *fakeLease
 func (f *fakeLeases) SetKeys(keys []string) error {
 	for _, ip := range keys {
 		if err := f.UpdateLease(ip); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetKeysWithoutValidation sets the keys directly in storage, skipping the
+// validation in UpdateLease. This is useful for testing how the reconciler
+// handles existing invalid data in storage.
+func (f *fakeLeases) SetKeysWithoutValidation(keys []string) error {
+	for _, ip := range keys {
+		key := path.Join(f.baseKey, ip)
+		err := f.storage.Create(apirequest.NewDefaultContext(), key, &corev1.Endpoints{
+			Subsets: []corev1.EndpointSubset{
+				{
+					Addresses: []corev1.EndpointAddress{{IP: ip}},
+				},
+			},
+		}, nil, 0)
+		if err != nil && !errors.IsAlreadyExists(err) {
 			return err
 		}
 	}
@@ -326,6 +349,16 @@ func TestLeaseEndpointReconciler(t *testing.T) {
 			),
 			expectLeases: []string{"1.2.3.4"},
 		},
+		{
+			testName:      "existing endpoints satisfy but some are invalid",
+			serviceName:   "foo",
+			ip:            "1.2.3.4",
+			endpointPorts: []corev1.EndpointPort{{Name: "foo", Port: 8080, Protocol: "TCP"}},
+			endpointKeys:  []string{"1.2.3.4", "127.0.0.1", "169.254.1.1"},
+			initialState:  makeEndpointsArray("foo", []string{"1.2.3.4", "127.0.0.1", "169.254.1.1"}, []corev1.EndpointPort{{Name: "foo", Port: 8080, Protocol: "TCP"}}),
+			expectUpdate:  makeEndpointsArray("foo", []string{"1.2.3.4"}, []corev1.EndpointPort{{Name: "foo", Port: 8080, Protocol: "TCP"}}),
+			expectLeases:  []string{"1.2.3.4"},
+		},
 	}
 	for _, test := range reconcileTests {
 		t.Run(test.testName, func(t *testing.T) {
@@ -341,7 +374,11 @@ func TestLeaseEndpointReconciler(t *testing.T) {
 			}
 			t.Cleanup(dFunc)
 			fakeLeases := newFakeLeases(t, baseKey, s)
-			err = fakeLeases.SetKeys(test.endpointKeys)
+			if test.testName == "existing endpoints satisfy but some are invalid" {
+				err = fakeLeases.SetKeysWithoutValidation(test.endpointKeys)
+			} else {
+				err = fakeLeases.SetKeys(test.endpointKeys)
+			}
 			if err != nil {
 				t.Errorf("unexpected error creating keys: %v", err)
 			}
