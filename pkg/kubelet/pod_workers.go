@@ -779,7 +779,6 @@ func (p *podWorkers) UpdatePod(options UpdatePodOptions) {
 
 	p.podLock.Lock()
 	defer p.podLock.Unlock()
-
 	// decide what to do with this pod - we are either setting it up, tearing it down, or ignoring it
 	var firstTime bool
 	now := p.clock.Now()
@@ -984,6 +983,7 @@ func (p *podWorkers) UpdatePod(options UpdatePodOptions) {
 	}
 	status.working = true
 	klog.V(4).InfoS("Notifying pod of pending update", "pod", klog.KRef(ns, name), "podUID", uid, "workType", status.WorkType())
+
 	select {
 	case podUpdates <- struct{}{}:
 	default:
@@ -1745,6 +1745,7 @@ func (p *podWorkers) requeueLastPodUpdate(podUID types.UID, status *podSyncStatu
 		return
 	}
 	copied := *status.activeUpdate
+	copied.UpdateType = kubetypes.SyncPodSync
 	status.pendingUpdate = &copied
 
 	// notify the pod worker
