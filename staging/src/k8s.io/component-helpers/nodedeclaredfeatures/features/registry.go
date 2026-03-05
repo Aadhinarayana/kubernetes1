@@ -29,4 +29,5 @@ var AllFeatures = []nodedeclaredfeatures.Feature{
 	restartallcontainers.Feature,
 	inplacepodresize.GuaranteedQoSPodCPUResizeFeature,
 	inplacepodresize.PodLevelResourcesResizeFeature,
+	inplacepodresize.NonSidecarInitContainerResizeFeature,
 }
