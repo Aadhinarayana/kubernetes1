@@ -311,6 +311,7 @@ func newTestKubeletWithImageList(
 	kubelet.containerRuntime = fakeRuntime
 	kubelet.runtimeCache = containertest.NewFakeRuntimeCache(kubelet.containerRuntime)
 	kubelet.reasonCache = NewReasonCache()
+	kubelet.podCgroupsInitialized = make(map[types.UID]struct{})
 	kubelet.podCache = containertest.NewFakeCache(kubelet.containerRuntime)
 	kubelet.podWorkers = &fakePodWorkers{
 		syncPodFn: kubelet.SyncPod,
@@ -5108,4 +5109,143 @@ func generateCAAndCertKeyWithOptions(host string, alternateIPs []net.IP, alterna
 	}
 
 	return caCertBytes, leafCertBytes, key, err
+}
+
+// TestSyncPodCgroupKillRaceWithInitializedPod reproduces the race condition
+// where pcm.Exists() returns false after EnsureExists() was already called
+// (e.g., on cgroup v2 with systemd cgroup driver, where systemd may delete
+// cgroup subsystems that libcontainer created). Without the fix, SyncPod
+// would kill pods in this scenario. With the fix, pods that have already
+// had EnsureExists called are not killed.
+func TestSyncPodCgroupKillRaceWithInitializedPod(t *testing.T) {
+	tCtx := ktesting.Init(t)
+	testKubelet := newTestKubelet(t, false /* controllerAttachDetachEnabled */)
+	defer testKubelet.Cleanup()
+	kl := testKubelet.kubelet
+	fakeRuntime := testKubelet.fakeRuntime
+	fakeContainerManager := testKubelet.fakeContainerManager
+
+	// Enable cgroups-per-qos so the cgroup kill path is active
+	kl.cgroupsPerQOS = true
+
+	// Simulate pcm.Exists() returning false (the race condition)
+	existsReturn := false
+	fakeContainerManager.PodContainerManager.ExistsReturn = &existsReturn
+
+	pod := podWithUIDNameNsSpec("race-test-uid", "race-test-pod", "default", v1.PodSpec{
+		Containers: []v1.Container{
+			{Name: "test-container", Image: "busybox"},
+		},
+	})
+
+	kl.podManager.SetPods([]*v1.Pod{pod})
+
+	// Provide a kubecontainer.PodStatus with a running container so that
+	// generateAPIPodStatus produces ContainerStatuses with State.Running,
+	// which makes firstSync=false in SyncPod's cgroup kill path.
+	podStatus := &kubecontainer.PodStatus{
+		ID: pod.UID,
+		ContainerStatuses: []*kubecontainer.Status{
+			{
+				Name:  "test-container",
+				State: kubecontainer.ContainerStateRunning,
+				ID:    kubecontainer.ContainerID{Type: "test", ID: "fake-container-id"},
+			},
+		},
+	}
+
+	// Case 1: Without markPodCgroupInitialized — pod SHOULD be killed
+	// (pcm.Exists=false, firstSync=false, not initialized)
+	fakeRuntime.KilledPods = nil
+	_, err := kl.SyncPod(tCtx, kubetypes.SyncPodUpdate, pod, nil, podStatus)
+	// We expect either success or an error, but killPod should have been called
+	_ = err
+	if len(fakeRuntime.KilledPods) == 0 {
+		t.Error("Case 1: Expected pod to be killed when pcm.Exists()=false, firstSync=false, and pod cgroup NOT initialized")
+	}
+
+	// Case 2: WITH markPodCgroupInitialized — pod should NOT be killed
+	kl.markPodCgroupInitialized(pod.UID)
+	fakeRuntime.KilledPods = nil
+	_, err = kl.SyncPod(tCtx, kubetypes.SyncPodUpdate, pod, nil, podStatus)
+	_ = err
+	if len(fakeRuntime.KilledPods) > 0 {
+		t.Error("Case 2: Pod should NOT be killed when pcm.Exists()=false but pod cgroup IS initialized (fix prevents unnecessary kill)")
+	}
+}
+
+func TestPodCgroupInitializedTracking(t *testing.T) {
+	testKubelet := newTestKubelet(t, false /* controllerAttachDetachEnabled */)
+	defer testKubelet.Cleanup()
+	kl := testKubelet.kubelet
+
+	uid := types.UID("test-pod-uid")
+
+	// Initially not tracked
+	if kl.isPodCgroupInitialized(uid) {
+		t.Error("Pod cgroup should not be marked initialized before markPodCgroupInitialized")
+	}
+
+	// Mark initialized
+	kl.markPodCgroupInitialized(uid)
+	if !kl.isPodCgroupInitialized(uid) {
+		t.Error("Pod cgroup should be marked initialized after markPodCgroupInitialized")
+	}
+
+	// Idempotent
+	kl.markPodCgroupInitialized(uid)
+	if !kl.isPodCgroupInitialized(uid) {
+		t.Error("Pod cgroup should still be marked initialized after duplicate call")
+	}
+
+	// Clear
+	kl.clearPodCgroupInitialized(uid)
+	if kl.isPodCgroupInitialized(uid) {
+		t.Error("Pod cgroup should not be marked initialized after clearPodCgroupInitialized")
+	}
+
+	// Clear non-existent is a no-op
+	kl.clearPodCgroupInitialized(types.UID("nonexistent"))
+}
+
+func TestHandlePodRemovesClearsPodCgroupInitialized(t *testing.T) {
+	tCtx := ktesting.Init(t)
+	testKubelet := newTestKubelet(t, false /* controllerAttachDetachEnabled */)
+	defer testKubelet.Cleanup()
+	kl := testKubelet.kubelet
+	kl.nodeLister = testNodeLister{nodes: []*v1.Node{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: string(kl.nodeName)},
+			Status: v1.NodeStatus{
+				Allocatable: v1.ResourceList{
+					v1.ResourcePods: *resource.NewQuantity(110, resource.DecimalSI),
+				},
+			},
+		},
+	}}
+
+	pod := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			UID:       "remove-test-uid",
+			Name:      "remove-test-pod",
+			Namespace: "default",
+		},
+	}
+
+	// Simulate that EnsureExists was called for this pod during SyncPod
+	kl.markPodCgroupInitialized(pod.UID)
+	if !kl.isPodCgroupInitialized(pod.UID) {
+		t.Fatal("Pod cgroup should be marked initialized")
+	}
+
+	// Add the pod to the manager so HandlePodRemoves can find it
+	kl.podManager.AddPod(pod)
+
+	// Remove the pod
+	kl.HandlePodRemoves(tCtx, []*v1.Pod{pod})
+
+	// Should no longer be tracked
+	if kl.isPodCgroupInitialized(pod.UID) {
+		t.Error("Pod cgroup should not be marked initialized after HandlePodRemoves")
+	}
 }
