@@ -395,8 +395,11 @@ func (c *Cluster) modifyComponent(tCtx ktesting.TContext, state string, options 
 		if !ok {
 			tCtx.Fatal("not running")
 		}
+		tCtx.Logf("killing command %s before replacing it", cmd.Name)
 		cmd.Stop(tCtx, "modifying the component")
 		delete(c.running, component)
+		tCtx.Logf("command %s with pid %d stopped: %s", cmd.Name, cmd.cmd.ProcessState.Pid(), cmd.cmd.ProcessState)
+		dumpProcesses(tCtx)
 
 		// Find the command (might be wrapped by sudo!).
 		cmdLine := slices.Clone(cmd.CommandLine)
@@ -450,6 +453,8 @@ func (c *Cluster) runComponentWithRetry(tCtx ktesting.TContext, component KubeCo
 		// Re-raise the failure.
 		tCtx.ExpectNoError(err)
 	}
+	tCtx.Logf("started %s with pid %d", cmd.Name, cmd.cmd.Process.Pid)
+	dumpProcesses(tCtx)
 }
 
 func (c *Cluster) checkReadiness(tCtx ktesting.TContext, cmd *Cmd) {
@@ -505,4 +510,18 @@ func (c *Cluster) checkHealthz(tCtx ktesting.TContext, cmd *Cmd, method, hostIP,
 		// Any response is fine, we just need to get here. In practice, we get a 403 Forbidden.
 		return nil
 	}).Should(gomega.Succeed(), fmt.Sprintf("HTTP GET %s", url))
+}
+
+func dumpProcesses(tCtx ktesting.TContext) {
+	// Uncomment to disable this debug output.
+	// return
+
+	cmd := &Cmd{
+		Name:         "ps",
+		CommandLine:  []string{"ps", "-efww", "--forest"},
+		GatherOutput: true,
+	}
+	cmd.Start(tCtx)
+	processes := cmd.Wait(tCtx)
+	tCtx.Log(processes)
 }
