@@ -333,7 +333,15 @@ REUSE_CERTS=${REUSE_CERTS:-false}
 
 # Ensure CERT_DIR is created for auto-generated crt/key and kubeconfig
 mkdir -p "${CERT_DIR}" &>/dev/null || sudo mkdir -p "${CERT_DIR}"
-CONTROLPLANE_SUDO=$(test -w "${CERT_DIR}" || echo "sudo -E")
+
+# CONTROLPLANE_SUDO is used for control plane components. If the CERT_DIR is not writable,
+# "sudo -E" is used to gain the necessary write privileges.
+# Can be set to something else or explicitly to empty to override the default.
+CONTROLPLANE_SUDO=${CONTROLPLANE_SUDO-$(test -w "${CERT_DIR}" || echo "sudo -E")}
+
+# KUBELET_SUDO is used for starting the kubelet.
+# Can be set to something else or explicitly to empty to override the default.
+KUBELET_SUDO=${KUBELET_SUDO-sudo -E}
 
 if (( KUBE_VERBOSE <= 4 )); then
   set +x
@@ -1035,7 +1043,7 @@ EOF
     } >>"${TMP_DIR}"/kubelet.yaml
 
     # shellcheck disable=SC2024
-    run kubelet "${KUBELET_LOG}" sudo -E "${GO_OUT}/kubelet" "${all_kubelet_flags[@]}" \
+    run kubelet "${KUBELET_LOG}" ${KUBELET_SUDO} "${GO_OUT}/kubelet" "${all_kubelet_flags[@]}" \
       --config="${TMP_DIR}"/kubelet.yaml &
     KUBELET_PID=$!
 
