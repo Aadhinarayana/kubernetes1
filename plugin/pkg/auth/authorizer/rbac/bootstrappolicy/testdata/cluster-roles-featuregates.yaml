@@ -263,6 +263,8 @@ items:
   - apiGroups:
     - scheduling.k8s.io
     resources:
+    - podgroups
+    - podgroups/status
     - workloads
     verbs:
     - create
@@ -427,6 +429,8 @@ items:
   - apiGroups:
     - scheduling.k8s.io
     resources:
+    - podgroups
+    - podgroups/status
     - workloads
     verbs:
     - get
@@ -997,7 +1001,8 @@ items:
   - apiGroups:
     - scheduling.k8s.io
     resources:
-    - workloads
+    - podgroups
+    - podgroups/status
     verbs:
     - get
     - list
@@ -1259,6 +1264,12 @@ items:
     - resourceslices
     verbs:
     - deletecollection
+  - apiGroups:
+    - scheduling.k8s.io
+    resources:
+    - podgroups
+    verbs:
+    - get
   - apiGroups:
     - certificates.k8s.io
     resources:
