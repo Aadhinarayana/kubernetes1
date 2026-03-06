@@ -194,7 +194,7 @@ func (dp *DevicePlugin) RegisterDevicePlugin(ctx context.Context, uniqueName, re
 		Version:      kubeletdevicepluginv1beta1.Version,
 		Endpoint:     devicePluginEndpoint,
 		ResourceName: resourceName,
-	})
+	}, grpc.WaitForReady(true))
 	if err != nil {
 		return err
 	}
